@@ -4,7 +4,7 @@ import queue
 import threading
 from . import system_ops
 from .voice_stt import VoiceBuffer, VoiceTranscriber
-from .workers import CodexWorker, TerminalWorker
+from .workers import CodexWorker
 
 LIMIT = 4096
 METHODS = (
@@ -19,11 +19,6 @@ METHODS = (
     "ai.voice.begin",
     "ai.voice.chunk",
     "ai.voice.end",
-    "term.exec",
-    "term.input",
-    "term.interrupt",
-    "term.clear",
-    "term.sync",
     "net.wifi.scan",
     "net.wifi.connect",
     "net.wifi.disconnect",
@@ -50,7 +45,6 @@ class Session:
         allow_probe=False,
         power=None,
         codex=None,
-        terminal=None,
         transcriber=None,
     ):
         self.power = power
@@ -58,12 +52,8 @@ class Session:
         self.allow_probe = allow_probe
         self.sample = sample
         self.codex = codex if codex is not None else CodexWorker()
-        self.terminal = terminal if terminal is not None else TerminalWorker()
         self.transcriber = transcriber if transcriber is not None else VoiceTranscriber()
         self.voice_buf = VoiceBuffer()
-        self.terminal.attach_callback(lambda payload: self._emit_event("term.out", payload))
-        if transcriber is None:
-            threading.Thread(target=self.transcriber.warmup, daemon=True).start()
         self.ready = False
         self.subscribed = False
         self.dropping = False
@@ -166,8 +156,6 @@ class Session:
             if params.get("device") != "nexa-ui":
                 return dict(reply, error="device")
             self.ready = True
-            self.terminal.ensure_started()
-            self._emit_event("term.out", self.terminal.snapshot())
             result = {"device": "nexa-linux", "selected": 1, "methods": self.methods}
         elif (
             self.allow_probe
@@ -185,8 +173,6 @@ class Session:
                 temperature=s["temp"],
                 storage_usage=s["disk"],
                 ai_busy=self.codex.is_busy(),
-                term_busy=self.terminal.is_busy(),
-                cwd=self.terminal.cwd,
             )
         elif not self.ready:
             return dict(reply, error="hello_required")
@@ -216,8 +202,6 @@ class Session:
             result = dict(
                 self.sample(),
                 ai_busy=self.codex.is_busy(),
-                term_busy=self.terminal.is_busy(),
-                cwd=self.terminal.cwd,
             )
         elif method == "ai.ask":
             prompt = params.get("prompt")
@@ -293,27 +277,6 @@ class Session:
 
             threading.Thread(target=voice_job, daemon=True).start()
             result = {"ai_accepted": True, "stage": f"STT ({lang.upper()})..."}
-        elif method == "term.exec":
-            cmd = params.get("cmd")
-            if not isinstance(cmd, str) or not cmd.strip():
-                return dict(reply, error="bad_params")
-            started = self.terminal.run(cmd.strip())
-            if not started:
-                return dict(reply, error="term_err")
-            result = {"term_accepted": True}
-        elif method == "term.input":
-            data = params.get("data")
-            if not isinstance(data, str) or not data:
-                return dict(reply, error="bad_params")
-            ok = self.terminal.send_input(data)
-            result = {"term_accepted": ok}
-        elif method == "term.interrupt":
-            result = {"interrupted": self.terminal.interrupt()}
-        elif method == "term.clear":
-            result = self.terminal.clear()
-        elif method == "term.sync":
-            self.terminal.ensure_started()
-            result = self.terminal.snapshot()
         elif method == "net.wifi.scan":
             res = self._run_wifi_job("Scanning Radxa Wi-Fi...", lambda: system_ops.wifi_scan_snapshot(rescan=True))
             if not res:
@@ -397,8 +360,6 @@ class Session:
             data = dict(
                 self.sample(),
                 ai_busy=self.codex.is_busy(),
-                term_busy=self.terminal.is_busy(),
-                cwd=self.terminal.cwd,
             )
             return encode({"type": "event", "event": "system.status", "data": data})
         return None

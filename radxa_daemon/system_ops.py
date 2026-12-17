@@ -49,6 +49,24 @@ def _read_uptime_s():
         return 0
 
 
+def _sysfs_link(root=Path("/sys/class/net")):
+    """Report local link state even when netlink sockets are unavailable."""
+    try:
+        links = sorted(path for path in root.iterdir() if path.name != "lo")
+    except OSError:
+        return "unknown"
+    known = False
+    for path in links:
+        try:
+            state = (path / "operstate").read_text().strip()
+        except OSError:
+            continue
+        if state == "up":
+            return path.name
+        known |= state == "down"
+    return "down" if known else "unknown"
+
+
 def sample_status():
     temp = None
     for zone in Path("/sys/class/thermal").glob("thermal_zone*"):
@@ -72,9 +90,9 @@ def sample_status():
         try:
             net = next((k for k, v in psutil.net_if_stats().items() if k != "lo" and v.isup), "down")
         except (OSError, RuntimeError):
-            net = "unknown"
+            net = _sysfs_link()
     else:
-        net = "eth0"
+        net = _sysfs_link()
 
     return {
         "cpu": cpu_pct,

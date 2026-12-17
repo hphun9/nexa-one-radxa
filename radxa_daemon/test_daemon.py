@@ -42,39 +42,62 @@ class TestRadxaDaemon(unittest.TestCase):
         self.assertEqual(sb.render(), "fresh$")
 
     def test_hello_and_status(self):
-        tw = TerminalWorker()
-        try:
-            s = Session(
-                sample=lambda: {"cpu": 12.5, "ram": 41.0, "temp": 55.2, "disk": 46.3, "network": "wlan0", "ip": "192.168.1.215", "uptime_s": 3600},
-                terminal=tw,
-                transcriber=mock.Mock(),
-            )
-            replies = list(s.feed(_hello_pkt()))
-            msg = json.loads(replies[0])
-            self.assertEqual(msg["result"]["selected"], 1)
-            self.assertIn("ai.ask", msg["result"]["methods"])
-            self.assertIn("term.exec", msg["result"]["methods"])
-            self.assertIn("term.input", msg["result"]["methods"])
-            self.assertIn("term.clear", msg["result"]["methods"])
-            self.assertIn("term.sync", msg["result"]["methods"])
-            self.assertIn("net.wifi.scan", msg["result"]["methods"])
-            self.assertIn("net.bt.scan", msg["result"]["methods"])
-            self.assertIn("files.read", msg["result"]["methods"])
-            # hello queues an initial term.out event
-            evs = s.pop_events()
-            self.assertTrue(any(b'"event":"term.out"' in e for e in evs))
+        s = Session(
+            sample=lambda: {"cpu": 12.5, "ram": 41.0, "temp": 55.2, "disk": 46.3, "network": "wlan0", "ip": "192.168.1.215", "uptime_s": 3600},
+            transcriber=mock.Mock(),
+        )
+        replies = list(s.feed(_hello_pkt()))
+        msg = json.loads(replies[0])
+        self.assertEqual(msg["result"]["selected"], 1)
+        self.assertIn("ai.ask", msg["result"]["methods"])
+        self.assertFalse(any(name.startswith("term.") for name in msg["result"]["methods"]))
+        self.assertIn("net.wifi.scan", msg["result"]["methods"])
+        self.assertIn("net.bt.scan", msg["result"]["methods"])
+        self.assertIn("files.read", msg["result"]["methods"])
+        self.assertEqual(s.pop_events(), [])
+        for name in ("term.exec", "term.input", "term.sync", "term.clear", "term.interrupt"):
+            pkt = {"version": 1, "id": "3", "type": "request", "method": name, "params": {}}
+            self.assertEqual(s.handle(json.dumps(pkt).encode())["error"], "unknown_method")
 
-            sync_req = json.dumps({"version": 1, "id": "3", "type": "request", "method": "term.sync", "params": {}}).encode() + b"\n"
-            sr = json.loads(list(s.feed(sync_req))[0])
-            self.assertIn("term_out", sr["result"])
+        req = json.dumps({"version": 1, "id": "2", "type": "request", "method": "system.status", "params": {}}).encode() + b"\n"
+        st = json.loads(list(s.feed(req))[0])
+        self.assertEqual(st["result"]["ip"], "192.168.1.215")
+        self.assertEqual(st["result"]["uptime_s"], 3600)
+        self.assertFalse(st["result"]["ai_busy"])
 
-            req = json.dumps({"version": 1, "id": "2", "type": "request", "method": "system.status", "params": {}}).encode() + b"\n"
-            st = json.loads(list(s.feed(req))[0])
-            self.assertEqual(st["result"]["ip"], "192.168.1.215")
-            self.assertEqual(st["result"]["uptime_s"], 3600)
-            self.assertFalse(st["result"]["ai_busy"])
-        finally:
-            tw.close()
+    def test_sysfs_link_without_sockets(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for name, state in (("lo", "up"), ("eth0", "down"), ("wlan0", "up")):
+                (root / name).mkdir()
+                (root / name / "operstate").write_text(state)
+            self.assertEqual(system_ops._sysfs_link(root), "wlan0")
+            (root / "wlan0" / "operstate").write_text("down")
+            self.assertEqual(system_ops._sysfs_link(root), "down")
+            self.assertEqual(system_ops._sysfs_link(root / "missing"), "unknown")
+
+    def test_monitor_reconnect_and_frame_limits(self):
+        sample = {"cpu": 4.0, "ram": 21.0, "temp": None, "disk": 25.0, "network": "down"}
+
+        def request(method, params=None):
+            return json.dumps({"type": "request", "id": "007", "version": 1,
+                               "method": method, "params": params or {}}).encode() + b"\n"
+
+        session = Session(sample=sample.copy)
+        self.assertEqual(list(session.feed(_hello_pkt()[:10])), [])
+        packets = list(session.feed(_hello_pkt()[10:] + request("system.status")))
+        self.assertEqual(json.loads(packets[0])["result"]["selected"], 1)
+        self.assertEqual(json.loads(packets[1])["id"], "007")
+        self.assertIsNone(json.loads(packets[1])["result"]["temp"])
+        list(session.feed(request("subscribe", {"event": "system.status"})))
+        self.assertEqual(json.loads(session.event())["data"]["disk"], 25)
+        list(session.feed(_hello_pkt()))
+        self.assertIsNone(session.event())
+        replies = list(session.feed(b"x" * 4097 + b"\n" + request("ping")))
+        self.assertEqual(json.loads(replies[0])["error"], "too_large")
+        self.assertTrue(json.loads(replies[1])["result"]["pong"])
+        approval = list(session.feed(request("system.power.request", {"action": "shutdown"})))
+        self.assertEqual(json.loads(approval[0])["result"]["approval"], "local_tty_required")
 
     def test_terminal_cd_persistence(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -151,75 +174,70 @@ class TestRadxaDaemon(unittest.TestCase):
         self.assertEqual(cw.last_session_id, "12345678-1234-1234-1234-1234567890ab")
 
     def test_voice_protocol_and_cancel(self):
-        tw = TerminalWorker()
         fake_stt = mock.Mock()
         fake_stt.transcribe_pcm16.return_value = ("Kiem tra nhiet do", "")
         cw = CodexWorker(codex_bin="/fake/codex", timeout_s=5)
-        try:
-            s = Session(
-                sample=lambda: {"cpu": 5.0, "ram": 20.0, "temp": 45.0, "disk": 30.0, "network": "wlan0", "ip": "192.168.1.215", "uptime_s": 10},
-                terminal=tw,
-                codex=cw,
-                transcriber=fake_stt,
-            )
-            list(s.feed(_hello_pkt()))
-            s.pop_events()
+        s = Session(
+            sample=lambda: {"cpu": 5.0, "ram": 20.0, "temp": 45.0, "disk": 30.0, "network": "wlan0", "ip": "192.168.1.215", "uptime_s": 10},
+            codex=cw,
+            transcriber=fake_stt,
+        )
+        list(s.feed(_hello_pkt()))
+        s.pop_events()
 
-            pcm = struct.pack("<1920h", *([500] * 1920))  # 3840 bytes (5 x 768B chunks)
-            reqs = [
-                {"version": 1, "id": "30", "type": "request", "method": "ai.voice.begin", "params": {"rate": 16000, "bytes": len(pcm), "lang": "vi", "mode": "ro"}},
-            ]
-            seq_idx = 0
-            for off in range(0, len(pcm), 768):
-                b64 = base64.b64encode(pcm[off : off + 768]).decode("ascii")
-                reqs.append({"version": 1, "id": str(31 + seq_idx), "type": "request", "method": "ai.voice.chunk", "params": {"seq": seq_idx, "data": b64}})
-                seq_idx += 1
-            reqs.append({"version": 1, "id": "40", "type": "request", "method": "ai.voice.end", "params": {"chunks": seq_idx}})
+        pcm = struct.pack("<1920h", *([500] * 1920))  # 3840 bytes (5 x 768B chunks)
+        reqs = [
+            {"version": 1, "id": "30", "type": "request", "method": "ai.voice.begin", "params": {"rate": 16000, "bytes": len(pcm), "lang": "vi", "mode": "ro"}},
+        ]
+        seq_idx = 0
+        for off in range(0, len(pcm), 768):
+            b64 = base64.b64encode(pcm[off : off + 768]).decode("ascii")
+            reqs.append({"version": 1, "id": str(31 + seq_idx), "type": "request", "method": "ai.voice.chunk", "params": {"seq": seq_idx, "data": b64}})
+            seq_idx += 1
+        reqs.append({"version": 1, "id": "40", "type": "request", "method": "ai.voice.end", "params": {"chunks": seq_idx}})
 
-            class FakeProc2:
-                def __init__(self, cmd):
-                    self.pid = 88888
-                    out_idx = cmd.index("-o") + 1
-                    Path(cmd[out_idx]).write_text("CPU temp 45C.", encoding="utf-8")
-                    self._lines = ["session id: aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee\n"]
-                    self.stdout = self
+        class FakeProc2:
+            def __init__(self, cmd):
+                self.pid = 88888
+                out_idx = cmd.index("-o") + 1
+                Path(cmd[out_idx]).write_text("CPU temp 45C.", encoding="utf-8")
+                self._lines = ["session id: aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee\n"]
+                self.stdout = self
 
-                def readline(self):
-                    return self._lines.pop(0) if self._lines else ""
+            def readline(self):
+                return self._lines.pop(0) if self._lines else ""
 
-                def read(self):
-                    return ""
+            def read(self):
+                return ""
 
-                def poll(self):
-                    return 0
+            def poll(self):
+                return 0
 
-                def wait(self, timeout=None):
-                    return 0
+            def wait(self, timeout=None):
+                return 0
 
-            with mock.patch("radxa_daemon.workers.subprocess.Popen", side_effect=lambda cmd, **kw: FakeProc2(cmd)), \
-                 mock.patch("radxa_daemon.workers.select.select", side_effect=lambda r, w, x, t: (r, [], [])):
-                for r in reqs:
-                    rep = json.loads(list(s.feed(json.dumps(r).encode() + b"\n"))[0])
-                    self.assertNotIn("error", rep)
-                got = []
-                for _ in range(50):
-                    got.extend(s.pop_events())
-                    if any(b'"event":"ai.reply"' in e for e in got):
-                        break
-                    threading.Event().wait(0.02)
+        with mock.patch("radxa_daemon.workers.subprocess.Popen", side_effect=lambda cmd, **kw: FakeProc2(cmd)), \
+             mock.patch("radxa_daemon.workers.select.select", side_effect=lambda r, w, x, t: (r, [], [])):
+            for r in reqs:
+                rep = json.loads(list(s.feed(json.dumps(r).encode() + b"\n"))[0])
+                self.assertNotIn("error", rep)
+            got = []
+            for _ in range(50):
+                got.extend(s.pop_events())
+                if any(b'"event":"ai.reply"' in e for e in got):
+                    break
+                threading.Event().wait(0.02)
 
-            joined = b"".join(got)
-            self.assertIn(b'"event":"ai.progress"', joined)
-            self.assertIn(b"Kiem tra nhiet do", joined)
-            self.assertIn(b"CPU temp 45C.", joined)
+        joined = b"".join(got)
+        self.assertIn(b'"event":"ai.progress"', joined)
+        self.assertIn(b"Kiem tra nhiet do", joined)
+        self.assertIn(b"CPU temp 45C.", joined)
 
-            # Cancel while idle returns False cleanly; power request returns local_tty_required without PowerApproval
-            creq = json.dumps({"version": 1, "id": "33", "type": "request", "method": "ai.cancel", "params": {}}).encode() + b"\n"
-            self.assertFalse(json.loads(list(s.feed(creq))[0])["result"]["ai_cancelled"])
-            preq = json.dumps({"version": 1, "id": "34", "type": "request", "method": "system.power.request", "params": {"action": "restart"}}).encode() + b"\n"
-            self.assertEqual(json.loads(list(s.feed(preq))[0])["result"]["approval"], "local_tty_required")
-        finally:
-            tw.close()
+        # Cancel while idle returns False cleanly; power request returns local_tty_required without PowerApproval
+        creq = json.dumps({"version": 1, "id": "33", "type": "request", "method": "ai.cancel", "params": {}}).encode() + b"\n"
+        self.assertFalse(json.loads(list(s.feed(creq))[0])["result"]["ai_cancelled"])
+        preq = json.dumps({"version": 1, "id": "34", "type": "request", "method": "system.power.request", "params": {"action": "restart"}}).encode() + b"\n"
+        self.assertEqual(json.loads(list(s.feed(preq))[0])["result"]["approval"], "local_tty_required")
 
     def test_files_list_and_read(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -244,51 +262,47 @@ class TestRadxaDaemon(unittest.TestCase):
         self.assertIn("Codex:", ov["text"])
 
     def test_radxa_wifi_and_bt_protocol(self):
-        tw = TerminalWorker()
-        try:
-            s = Session(sample=lambda: {"cpu": 5.0, "ram": 20.0, "temp": 45.0, "disk": 30.0, "network": "wlan0", "ip": "192.168.1.215", "uptime_s": 10}, terminal=tw, transcriber=mock.Mock())
-            list(s.feed(_hello_pkt()))
-            s.pop_events()
+        s = Session(sample=lambda: {"cpu": 5.0, "ram": 20.0, "temp": 45.0, "disk": 30.0, "network": "wlan0", "ip": "192.168.1.215", "uptime_s": 10}, transcriber=mock.Mock())
+        list(s.feed(_hello_pkt()))
+        s.pop_events()
 
-            fake_wifi = {
-                "wifi_radio": True,
-                "wifi_busy": False,
-                "connected_ssid": "KhanhMap",
-                "wifi_ip": "192.168.1.215",
-                "wifi_status": "Connected: KhanhMap",
-                "rwifi_items": "*|KhanhMap|80|WPA2\n|Hotspot|65|WPA2",
-            }
-            fake_bt = {
-                "bt_powered": True,
-                "bt_scanning": False,
-                "bt_name": "radxa-zero3",
-                "bt_status": "BT ON (1 conn / 1 devs)",
-                "rbt_items": "C|AA:BB:CC:11:22:33|JBL Speaker",
-            }
-            with mock.patch("radxa_daemon.system_ops.wifi_scan_snapshot", return_value=fake_wifi), \
-                 mock.patch("radxa_daemon.system_ops.bt_scan", return_value=fake_bt):
-                wreq = json.dumps({"version": 1, "id": "10", "type": "request", "method": "net.wifi.scan", "params": {}}).encode() + b"\n"
-                wrep = json.loads(list(s.feed(wreq))[0])
-                self.assertTrue(wrep["result"]["wifi_accepted"])
+        fake_wifi = {
+            "wifi_radio": True,
+            "wifi_busy": False,
+            "connected_ssid": "KhanhMap",
+            "wifi_ip": "192.168.1.215",
+            "wifi_status": "Connected: KhanhMap",
+            "rwifi_items": "*|KhanhMap|80|WPA2\n|Hotspot|65|WPA2",
+        }
+        fake_bt = {
+            "bt_powered": True,
+            "bt_scanning": False,
+            "bt_name": "radxa-zero3",
+            "bt_status": "BT ON (1 conn / 1 devs)",
+            "rbt_items": "C|AA:BB:CC:11:22:33|JBL Speaker",
+        }
+        with mock.patch("radxa_daemon.system_ops.wifi_scan_snapshot", return_value=fake_wifi), \
+             mock.patch("radxa_daemon.system_ops.bt_scan", return_value=fake_bt):
+            wreq = json.dumps({"version": 1, "id": "10", "type": "request", "method": "net.wifi.scan", "params": {}}).encode() + b"\n"
+            wrep = json.loads(list(s.feed(wreq))[0])
+            self.assertTrue(wrep["result"]["wifi_accepted"])
 
-                breq = json.dumps({"version": 1, "id": "11", "type": "request", "method": "net.bt.scan", "params": {}}).encode() + b"\n"
-                brep = json.loads(list(s.feed(breq))[0])
-                self.assertTrue(brep["result"]["bt_accepted"])
+            breq = json.dumps({"version": 1, "id": "11", "type": "request", "method": "net.bt.scan", "params": {}}).encode() + b"\n"
+            brep = json.loads(list(s.feed(breq))[0])
+            self.assertTrue(brep["result"]["bt_accepted"])
 
-                # Wait briefly for daemon worker threads to emit both net.wifi and net.bt events
-                got = []
-                for _ in range(80):
-                    got.extend(s.pop_events())
-                    if any(b'"event":"net.wifi"' in e for e in got) and any(b'"event":"net.bt"' in e for e in got):
-                        break
-                    threading.Event().wait(0.02)
-                joined = b"".join(got)
-                self.assertIn(b'"event":"net.wifi"', joined)
-                self.assertIn(b'"event":"net.bt"', joined)
-                self.assertIn(b"KhanhMap", joined)
-                self.assertIn(b"JBL Speaker", joined)
-        finally:
-            tw.close()
+            # Wait briefly for daemon worker threads to emit both net.wifi and net.bt events
+            got = []
+            for _ in range(80):
+                got.extend(s.pop_events())
+                if any(b'"event":"net.wifi"' in e for e in got) and any(b'"event":"net.bt"' in e for e in got):
+                    break
+                threading.Event().wait(0.02)
+            joined = b"".join(got)
+            self.assertIn(b'"event":"net.wifi"', joined)
+            self.assertIn(b'"event":"net.bt"', joined)
+            self.assertIn(b"KhanhMap", joined)
+            self.assertIn(b"JBL Speaker", joined)
 
 
 if __name__ == "__main__":

@@ -1,5 +1,5 @@
 [Unit]
-Description=NEXA ONE Full Mode Radxa Telemetry, Codex AI, Terminal & Tasks
+Description=NEXA ONE Full Mode Radxa Telemetry, Codex AI & Tasks
 After=local-fs.target
 
 [Service]
