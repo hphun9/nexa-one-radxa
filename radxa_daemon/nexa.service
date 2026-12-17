@@ -1,0 +1,17 @@
+[Unit]
+Description=NEXA ONE Full Mode Radxa Telemetry, Codex AI, Terminal & Tasks
+After=local-fs.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/nexa-one-full
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+Environment=NEXA_WHISPER_MODEL=tiny
+EnvironmentFile=%h/.config/nexa-one/serial.env
+ExecStart=%h/nexa-one-full/.venv/bin/python3 -m radxa_daemon --usb-id ${NEXA_USB_ID}
+Restart=on-failure
+RestartSec=2
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=default.target

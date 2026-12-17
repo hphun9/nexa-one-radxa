@@ -1,0 +1,3 @@
+psutil>=5.9
+faster-whisper>=1.1
+numpy>=1.24
