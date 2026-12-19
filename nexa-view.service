@@ -1,0 +1,19 @@
+[Unit]
+Description=NEXA USB display - private 480x320 X11 desktop
+Conflicts=nexa.service
+After=nexa.service
+
+[Service]
+Type=simple
+EnvironmentFile=%h/.config/nexa-view.env
+WorkingDirectory=%h/nexa-view-driver
+RuntimeDirectory=nexa-view
+RuntimeDirectoryMode=0700
+UMask=0077
+ExecStart=/bin/sh %h/nexa-view-driver/view-session.sh
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+
+[Install]
+WantedBy=default.target

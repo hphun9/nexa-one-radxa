@@ -1,4 +1,40 @@
-# NEXA ONE Radxa companion
+# NEXA ONE - Radxa USB display (0.9.1-view1)
+
+1. Pair this branch with the firmware branch `feat/usb-mirror-double-tap`.
+2. Power the Zero 3W on USB-C 1. Connect the panel to USB-C 2 (HOST) with a data cable. Select **Radxa USB** on the panel. Tap anywhere to leave.
+3. The default is a private 480x320 X11 desktop showing live system data. From the same user's SSH session, launch a real window on it:
+
+```sh
+export DISPLAY=:91 XAUTHORITY="$XDG_RUNTIME_DIR/nexa-view/Xauthority"
+xclock -geometry 215x215+120+30
+```
+
+This is view-only compressed USB video, not HDMI, a Wayland capture service or a keyboard/mouse. The 6 fps setting is a ceiling, not measured throughput. Large or busy screens can be much slower. The serial link has neither encryption nor peer authentication; pair only a trusted physical device. The driver ignores old shell, network, telemetry and AI commands. The older companion is kept for rollback, not run concurrently.
+
+## Install on Debian as the desktop user
+
+Use a clean checkout of this branch in `~/nexa-view-driver`. Install `xvfb xauth xterm x11-xserver-utils x11-apps openbox python3-pil python3-serial` with apt. The user needs dialout membership and a systemd user manager. Enable user lingering if required for headless boot. Identify the USB serial with `python3 -m serial.tools.list_ports -v` (VID:PID 303a:1001).
+
+```sh
+cd ~/nexa-view-driver && python3 -B -m unittest test_mirror
+mkdir -p ~/.config/systemd/user
+install -m 600 nexa-view.service ~/.config/systemd/user/nexa-view.service
+# Create ~/.config/nexa-view.env with NEXA_USB_SERIAL set to the exact device serial.
+# Optional: set NEXA_DISPLAY=:0 and XAUTHORITY to your own existing X11 session instead.
+systemctl --user daemon-reload
+systemctl --user disable --now nexa.service  # only if the old companion is installed
+systemctl --user enable --now nexa-view.service
+journalctl --user -u nexa-view.service -n 15
+```
+
+Do not commit the pairing file. For another X11 desktop, only use a display you want mirrored in its entirety. Stop the service before using the same serial device for maintenance. Rollback: `systemctl --user disable --now nexa-view.service` then `systemctl --user enable --now nexa.service` if previously installed.
+
+## Wire format
+
+The host polls `NEXA_CMD:VIEW`. `NEXA_RESP:VIEW 1 session last` contains decimal IDs. Session zero means do not capture. Only one frame may be outstanding. Send `MXB session id size`, `MXD base64` lines (at most 1920 decoded bytes each), then `MXE id`. Size is compressed bytes. One zlib stream per 480x320 RGB565 little-endian frame. End response is the same status; the last ID changes only on a displayed frame. No screenshot is saved. A lost link clears the image after 4.5 seconds.
+
+## Legacy companion documentation (not the USB view driver)
+
 
 This Python 3 service runs headlessly on a Radxa Zero 3W. It exchanges newline-delimited JSON over the ESP32-S3 native USB Serial/JTAG CDC port. The [firmware](https://github.com/hphun9/nexa-one-firmware) renders the interface locally. **Vietnam Map and rotation work with the Radxa powered off.** The daemon has no map assets, GPS requirements or tile server.
 
