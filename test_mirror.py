@@ -12,6 +12,69 @@ import nexa_mirror as m
 
 
 class MirrorTest(unittest.TestCase):
+    def test_alpha_consent_and_framing(self):
+        import alpha_link as a
+
+        class Fake:
+            def __init__(self, status):
+                self.status = status
+                self.sent = []
+
+            def write(self, data):
+                self.sent.append(data)
+                return len(data)
+
+            def read_until(self, size):
+                reply = self.status if len(self.sent) == 1 else b"STAGED"
+                return b"NEXA_RESP:ALPHA " + reply + b"\n"
+
+        token = b"sk-" + b"x" * 180
+        for data in [
+            b"short",
+            token + b"\n",
+            token + b"|",
+            token + b"\x00",
+            b"sk-" + b"x" * 317,
+        ]:
+            p = Fake(b"READY")
+            self.assertEqual(a.dispatch(p, data), b"INVALID")
+            self.assertEqual(p.sent, [])
+        for status in [b"CLOSED", b"SAVED"]:
+            p = Fake(status)
+            self.assertEqual(a.dispatch(p, token), b"CLOSED")
+            self.assertEqual(p.sent, [b"\nNEXA_CMD:ALPHA_STATUS\n"])
+        p = Fake(b"READY")
+        self.assertEqual(a.dispatch(p, token), b"STAGED")
+        self.assertEqual(p.sent[-1], b"\nNEXA_CMD:ALPHA_IMPORT " + token + b"\n")
+        self.assertEqual(len(p.sent), 2)
+        self.assertEqual(a.dispatch(Fake(b"SAVED"), b"STATUS"), b"SAVED")
+
+    @unittest.skipUnless(os.name == "posix", "POSIX helper")
+    def test_hidden_sender(self):
+        from unittest.mock import patch
+
+        import alpha_mac as mac
+
+        secret = b"sk-" + b"x" * 160
+        self.assertIn("with hidden answer", mac.SCRIPT)
+        with patch.object(mac.subprocess, "run") as run:
+            run.return_value.returncode = 0
+            run.return_value.stdout = b"STAGED\n"
+            self.assertEqual(mac.send(["ssh"], secret), b"STAGED")
+            self.assertNotIn(secret.decode(), str(run.call_args.args))
+            self.assertEqual(run.call_args.kwargs["input"], secret)
+            run.return_value.stdout = secret
+            with self.assertRaises(SystemExit) as ctx:
+                mac.send(["ssh"])
+            self.assertNotIn(secret.decode(), str(ctx.exception))
+        with (
+            patch.object(mac, "send", return_value=b"CLOSED"),
+            patch.object(mac, "prompt") as prompt,
+        ):
+            with self.assertRaises(SystemExit):
+                mac.setup(["ssh"])
+            prompt.assert_not_called()
+
     def test_pack(self):
         im = Image.new("RGB", (480, 320))
         for x, value in enumerate(["red", "lime", "blue", "white"]):

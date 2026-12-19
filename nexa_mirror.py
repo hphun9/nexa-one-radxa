@@ -138,7 +138,7 @@ def receive(port, deadline, pointer=None, session=0):
     raise TimeoutError("no display acknowledgement")
 
 
-def stream(port, capture, fps, limit=0, pointer=None):
+def stream(port, capture, fps, limit=0, pointer=None, setup=None):
     """Stop-and-wait. No screen grab until the local panel opens a session."""
     session = 0
     previous = None
@@ -149,6 +149,8 @@ def stream(port, capture, fps, limit=0, pointer=None):
         send(port, b"\nNEXA_CMD:VIEW\n")
         session, last = receive(port, started + 2, pointer, session)
         if not session:
+            if setup is not None:
+                setup(port)
             previous = None
             time.sleep(0.55)
             continue
@@ -197,12 +199,20 @@ def main():
         try:
             port = open_display(args.serial)
             if port is not None:
-                with port:
+                import alpha_link
+
+                with (
+                    port,
+                    alpha_link.channel(
+                        args.pocket and bool(os.getenv("RUNTIME_DIRECTORY"))
+                    ) as setup,
+                ):
                     stream(
                         port,
                         lambda: ImageGrab.grab(xdisplay=args.display),
                         args.fps,
                         pointer=pointer,
+                        setup=setup,
                     )
         except (OSError, serial.SerialException) as exc:
             LOG.warning("Link paused: %s", type(exc).__name__)
