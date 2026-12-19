@@ -73,6 +73,25 @@ if __name__ == "__main__":
         app.key("Enter")
         spin(0.65)
         assert (Path(root) / "marker").read_text() == "POCKETPASS"
+        # Exercise the foreground PTY, never type or retain a password.
+        for key in "grep NoNewPrivs /proc/$$/status > policy; tty > device; LC_ALL=C sudo -kn true 2>authcheck; xset q >/dev/null && touch xok; touch done":
+            app.key(key)
+        app.key("Enter")
+        for _ in range(40):
+            if (Path(root) / "done").exists():
+                break
+            spin(0.1)
+        assert (Path(root) / "policy").read_text().split()[-1] == "0"
+        assert (Path(root) / "device").read_text().startswith("/dev/pts/")
+        assert "a password is required" in (Path(root) / "authcheck").read_text()
+        assert "NoNewPrivs:\t1" in Path("/proc/self/status").read_text()
+        assert (Path(root) / "xok").is_file(), "Terminal has lost the private desktop"
+        assert (
+            app.time.translate_coordinates(app.win, app.time.get_allocated_width(), 0)[
+                0
+            ]
+            <= 360
+        )
         app.go("Notes")
         check(app, "Notes")
         app.key("a")
@@ -109,5 +128,5 @@ if __name__ == "__main__":
         check(app, "Home")
         assert not app.keys.get_visible()
         print(
-            "PASS Pocket: 480x320 Home, VTE, keyboard, notes save, files, system, audio page, settings, WebKit, Home"
+            "PASS Pocket: VTE user PTY, X11, sudo password policy, restricted UI, 480x320 Home, keyboard, notes save, files, system, audio page, settings, WebKit, Home"
         )

@@ -128,7 +128,10 @@ class Pocket:
         self.header.set_size_request(-1, 28)
         self.title = add(self.header, label("NEXA", "brand"))
         self.state = add(self.header, label("", "muted"), True)
+        self.state.set_ellipsize(Pango.EllipsizeMode.END)
         self.time = add(self.header, label("", "mono"))
+        # Leave the upper right clear for the panel-local Standard 2s button.
+        self.time.set_margin_end(116)
         self.stack = add(shell, Gtk.Stack(), True)
         self.stack.set_homogeneous(False)
         self.keys = add(shell, box(True, 2))
@@ -184,9 +187,7 @@ class Pocket:
             view.show_all()
         self.stack.set_visible_child(view)
         self.title.set_text("NEXA   /   Pocket" if page == "Home" else page)
-        self.state.set_text(
-            "Radxa Zero 3W" if page == "Home" else "Giữ BOOT 3s để thoát"
-        )
+        self.state.set_text("Radxa Zero 3W" if page == "Home" else "Pocket")
         if page == "Files":
             self.list_files(self.path)
         if page in ("Terminal", "Notes"):
@@ -329,7 +330,25 @@ class Pocket:
         t.spawn_async(
             Vte.PtyFlags.DEFAULT,
             str(self.root),
-            ["/bin/bash", "-i"],
+            # Only the requested terminal gets a separate user PTY. The display,
+            # web view and driver retain their service restrictions. Never run
+            # a privileged shell or forward a password as a command argument.
+            [
+                "/usr/bin/systemd-run",
+                "--user",
+                "--quiet",
+                "--wait",
+                "--collect",
+                "--pty",
+                "--same-dir",
+                "--property=PartOf=nexa-view.service",
+                "--property=UMask=0077",
+                "--setenv=TERM=xterm-256color",
+                "--setenv=DISPLAY",
+                "--setenv=XAUTHORITY",
+                "/bin/bash",
+                "-i",
+            ],
             None,
             GLib.SpawnFlags.DEFAULT,
             None,
@@ -566,7 +585,7 @@ class Pocket:
         add(
             panel,
             label(
-                "Giữ để nhấp phải  /  Vuốt dọc để cuộn\nGiữ rồi kéo để di chuyển  /  Keys để gõ\nGiữ BOOT 3 giây để về Standard",
+                "Giữ để nhấp phải  /  Vuốt dọc để cuộn\nGiữ rồi kéo để di chuyển  /  Keys để gõ\nGiữ Standard 2 giây rồi thả để thoát",
                 "muted",
             ),
             True,
