@@ -1,19 +1,15 @@
-# NEXA ONE - Radxa USB display (0.9.1-view1)
+# NEXA Pocket 0.9.2 - Radxa Zero 3W
 
-1. Pair this branch with the firmware branch `feat/usb-mirror-double-tap`.
-2. Power the Zero 3W on USB-C 1. Connect the panel to USB-C 2 (HOST) with a data cable. Select **Radxa USB** on the panel. Tap anywhere to leave.
-3. The default is a private 480x320 X11 desktop showing live system data. From the same user's SSH session, launch a real window on it:
+1. Use the matching `0.9.2-pocket` Standard firmware from `feat/usb-mirror-double-tap`. Power the Radxa separately on USB-C 1 and connect the panel via a data cable to USB-C 2 (HOST).
+2. Select **Radxa USB**. Tap Terminal for a real bash session. Use **Keys** for the on-screen keyboard, **Back** to hide it, **Home** for the launcher and **Recent** to reopen the last app from Home. Hold BOOT for 3 seconds to return to Standard. Leaving does not terminate or log out of Linux.
+3. Tap to click or double tap for two clicks, hold 550 ms for right click. Swipe vertically to scroll. Drag horizontally or hold then move for a vertical drag. Gestures are delivered on release. App behavior depends on its controls. Keyboard: 123 / More for symbols and arrows. Browser accepts web addresses; limited space and some sites may require scrolling.
+4. Files lists up to 200 non-hidden entries per folder under the user's home (skips symlinks). Open small UTF-8 text as a copy in Notes. Saving creates a new file in Home, never replaces the original. Music uses Linux audio output, not the panel speaker. Settings adjusts Terminal text. Monitor and Clock use Linux data and its timezone.
 
-```sh
-export DISPLAY=:91 XAUTHORITY="$XDG_RUNTIME_DIR/nexa-view/Xauthority"
-xclock -geometry 215x215+120+30
-```
-
-This is view-only compressed USB video, not HDMI, a Wayland capture service or a keyboard/mouse. The 6 fps setting is a ceiling, not measured throughput. Large or busy screens can be much slower. The serial link has neither encryption nor peer authentication; pair only a trusted physical device. The driver ignores old shell, network, telemetry and AI commands. The older companion is kept for rollback, not run concurrently.
+**Trust boundary:** The paired device controls a real desktop as the service user, including a shell. This is not kiosk isolation. USB pairing is a serial filter, not authentication or encryption. Use only trusted hardware, keep it secure, and close sensitive sessions yourself. The driver accepts bounded gestures, not shell commands. The private Xvfb display is `:91` at 480x320. A custom `NEXA_DISPLAY` is view-only. No HDMI or Wayland capture. 6 fps is a ceiling, not a benchmark. Do not run the legacy companion concurrently.
 
 ## Install on Debian as the desktop user
 
-Use a clean checkout of this branch in `~/nexa-view-driver`. Install `xvfb xauth xterm x11-xserver-utils x11-apps openbox python3-pil python3-serial` with apt. The user needs dialout membership and a systemd user manager. Enable user lingering if required for headless boot. Identify the USB serial with `python3 -m serial.tools.list_ports -v` (VID:PID 303a:1001).
+Use a clean checkout of this branch in `~/nexa-view-driver`. Install `xvfb xauth x11-xserver-utils openbox python3-pil python3-serial python3-xlib python3-gi gir1.2-gtk-3.0 gir1.2-vte-2.91 gir1.2-webkit2-4.1 gir1.2-gstreamer-1.0 gstreamer1.0-plugins-base gstreamer1.0-plugins-good adwaita-icon-theme fonts-dejavu-core` with apt. The user needs dialout membership and a systemd user manager. Enable user lingering if required for headless boot. Identify the USB serial with `python3 -m serial.tools.list_ports -v` (VID:PID 303a:1001).
 
 ```sh
 cd ~/nexa-view-driver && python3 -B -m unittest test_mirror
@@ -32,6 +28,8 @@ Do not commit the pairing file. For another X11 desktop, only use a display you 
 ## Wire format
 
 The host polls `NEXA_CMD:VIEW`. `NEXA_RESP:VIEW 1 session last` contains decimal IDs. Session zero means do not capture. Only one frame may be outstanding. Send `MXB session id size`, `MXD base64` lines (at most 1920 decoded bytes each), then `MXE id`. Size is compressed bytes. One zlib stream per 480x320 RGB565 little-endian frame. End response is the same status; the last ID changes only on a displayed frame. No screenshot is saved. A lost link clears the image after 4.5 seconds.
+
+Pocket may send up to eight `NEXA_RESP:TOUCH session kind x y endX endY` lines before the VIEW response. Only apply C (click), R (right), D (drag) or S (scroll) on a matching active session with a frame. No touch injection into a custom display.
 
 ## Legacy companion documentation (not the USB view driver)
 

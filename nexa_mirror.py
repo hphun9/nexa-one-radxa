@@ -1,4 +1,5 @@
-"""One-way NEXA USB display. Never interpret the peer's data as commands."""
+"""NEXA USB display and input for a private desktop. Never interpret the peer's data as commands."""
+
 import argparse
 import base64
 import logging
@@ -8,17 +9,17 @@ import time
 import zlib
 
 import serial
-from serial.tools import list_ports
 from PIL import Image, ImageChops, ImageGrab, ImageOps
+from serial.tools import list_ports
 
 SIZE = (480, 320)
 SIZE_BYTES = 480 * 320 * 2
 CHUNK = 1920
-LOG = logging.getLogger('nexa-view')
+LOG = logging.getLogger("nexa-view")
 
 
 def fit(image):
-    return ImageOps.pad(image.convert('RGB'), SIZE, method=Image.Resampling.BILINEAR)
+    return ImageOps.pad(image.convert("RGB"), SIZE, method=Image.Resampling.BILINEAR)
 
 
 def rgb565(image):
@@ -26,33 +27,41 @@ def rgb565(image):
     r, g, b = image.split()
     lo = ImageChops.add(g.point(lambda x: (x & 28) << 3), b.point(lambda x: x >> 3))
     hi = ImageChops.add(r.point(lambda x: x & 248), g.point(lambda x: x >> 5))
-    return Image.merge('LA', (lo, hi)).tobytes()
+    return Image.merge("LA", (lo, hi)).tobytes()
 
 
 def packet(session, frame, pixels):
-    if len(pixels) != SIZE_BYTES or not (0 < session <= 0xffffffff and 0 < frame <= 0xffffffff):
-        raise ValueError('invalid RGB565 frame or sequence')
+    if len(pixels) != SIZE_BYTES or not (
+        0 < session <= 0xFFFFFFFF and 0 < frame <= 0xFFFFFFFF
+    ):
+        raise ValueError("invalid RGB565 frame or sequence")
     data = zlib.compress(pixels, 2)
-    yield f'MXB {session} {frame} {len(data)}\n'.encode('ascii')
+    yield f"MXB {session} {frame} {len(data)}\n".encode("ascii")
     for i in range(0, len(data), CHUNK):
-        yield b'MXD ' + base64.b64encode(data[i:i + CHUNK]) + b'\n'
-    yield f'MXE {frame}\n'.encode('ascii')
+        yield b"MXD " + base64.b64encode(data[i : i + CHUNK]) + b"\n"
+    yield f"MXE {frame}\n".encode("ascii")
 
 
 def parse(line):
-    m = re.fullmatch(rb'NEXA_RESP:VIEW 1 ([0-9]{1,10}) ([0-9]{1,10})\r?\n?', line)
+    m = re.fullmatch(rb"NEXA_RESP:VIEW 1 ([0-9]{1,10}) ([0-9]{1,10})\r?\n?", line)
     if not m:
         return None
     pair = tuple(map(int, m.groups()))
-    return pair if max(pair) <= 0xffffffff else None
+    return pair if max(pair) <= 0xFFFFFFFF else None
 
 
 def open_display(identity):
-    ports = [p for p in list_ports.comports() if p.vid == 0x303a and p.pid == 0x1001
-             and p.serial_number and p.serial_number.lower() == identity.lower()]
+    ports = [
+        p
+        for p in list_ports.comports()
+        if p.vid == 0x303A
+        and p.pid == 0x1001
+        and p.serial_number
+        and p.serial_number.lower() == identity.lower()
+    ]
     if len(ports) != 1:
         return None
-    port = serial.Serial(None, 460800, timeout=.15, write_timeout=2, exclusive=True)
+    port = serial.Serial(None, 460800, timeout=0.15, write_timeout=2, exclusive=True)
     port.port = ports[0].device
     port.dtr = port.rts = False
     port.open()
@@ -62,68 +71,143 @@ def open_display(identity):
 
 def send(port, line):
     if port.write(line) != len(line):
-        raise OSError('short USB write')
+        raise OSError("short USB write")
 
 
-def receive(port, deadline):
+def parse_touch(line, session):
+    fields = re.fullmatch(
+        rb"NEXA_RESP:TOUCH ([0-9]{1,10}) ([CRDS]) ([0-9]{1,3}) ([0-9]{1,3}) ([0-9]{1,3}) ([0-9]{1,3})\r?\n?",
+        line,
+    )
+    if not session or not fields or int(fields[1]) != session:
+        return None
+    x, y, u, v = map(int, fields.groups()[2:])
+    if max(x, u) < 480 and max(y, v) < 320:
+        return fields[2].decode("ascii"), x, y, u, v
+    return None
+
+
+class Pointer:
+    def __init__(self):
+        from Xlib import display
+        from Xlib.ext import xtest
+
+        self.x = display.Display(":91")
+        root = self.x.screen()
+        if (
+            root.width_in_pixels,
+            root.height_in_pixels,
+        ) != SIZE or not self.x.has_extension("XTEST"):
+            raise RuntimeError("Wrong private display")
+        self.fake = xtest.fake_input
+
+    def __call__(self, kind, x, y, u, v):
+        from Xlib import X
+
+        self.fake(self.x, X.MotionNotify, x=x, y=y)
+        button = {"C": 1, "R": 3, "D": 1, "S": 4 if v > y else 5}[kind]
+        for _ in range(min(6, 1 + abs(v - y) // 48) if kind == "S" else 1):
+            self.fake(self.x, X.ButtonPress, button)
+            try:
+                if kind == "D":
+                    for i in range(1, 9):
+                        self.fake(
+                            self.x,
+                            X.MotionNotify,
+                            x=x + (u - x) * i // 8,
+                            y=y + (v - y) * i // 8,
+                        )
+            finally:
+                self.fake(self.x, X.ButtonRelease, button)
+        self.x.sync()
+
+
+def receive(port, deadline, pointer=None, session=0):
+    events = []
     while time.monotonic() < deadline:
-        status = parse(port.read_until(size=256))
+        line = port.read_until(size=256)
+        status = parse(line)
         if status is not None:
+            if pointer and status[0] == session and status[1]:
+                for event in events:
+                    pointer(*event)
             return status
-    raise TimeoutError('no display acknowledgement')
+        event = parse_touch(line, session)
+        if event and len(events) < 8:
+            events.append(event)
+    raise TimeoutError("no display acknowledgement")
 
 
-def stream(port, capture, fps, limit=0):
+def stream(port, capture, fps, limit=0, pointer=None):
     """Stop-and-wait. No screen grab until the local panel opens a session."""
+    session = 0
     previous = None
     sent = 0
     refreshed = 0.0
     while not limit or sent < limit:
         started = time.monotonic()
-        send(port, b'\nNEXA_CMD:VIEW\n')
-        session, last = receive(port, started + 2)
+        send(port, b"\nNEXA_CMD:VIEW\n")
+        session, last = receive(port, started + 2, pointer, session)
         if not session:
             previous = None
-            time.sleep(.55)
+            time.sleep(0.55)
             continue
         pixels = rgb565(fit(capture()))
         if previous != (session, last, pixels) or started - refreshed >= 1.7:
-            frame = last % 0xffffffff + 1
+            frame = last % 0xFFFFFFFF + 1
             for line in packet(session, frame, pixels):
                 send(port, line)
-            if receive(port, time.monotonic()+4) != (session, frame):
+                if line.startswith(b"MXD "):
+                    time.sleep(0.003)
+            if receive(port, time.monotonic() + 4, pointer, session) != (
+                session,
+                frame,
+            ):
                 previous = None
-                time.sleep(.15)
+                time.sleep(0.15)
                 continue
             previous = session, frame, pixels
             refreshed = time.monotonic()
             sent += 1
             if sent == 1 or sent % 50 == 0:
-                LOG.info('Frames acknowledged: %d', sent)
-        time.sleep(max(0, 1/fps - (time.monotonic()-started)))
+                LOG.info("Frames acknowledged: %d", sent)
+        time.sleep(max(0, 1 / fps - (time.monotonic() - started)))
     return sent
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--serial', default=os.getenv('NEXA_USB_SERIAL'))
-    parser.add_argument('--display', default=os.getenv('DISPLAY', ''))
-    parser.add_argument('--fps', type=int, choices=range(1, 13), default=6)
+    parser.add_argument("--pocket", action="store_true")
+    parser.add_argument("--serial", default=os.getenv("NEXA_USB_SERIAL"))
+    parser.add_argument("--display", default=os.getenv("DISPLAY", ""))
+    parser.add_argument("--fps", type=int, choices=range(1, 13), default=6)
     args = parser.parse_args()
-    if not args.serial or not re.fullmatch(r':[0-9]+(?:\.[0-9]+)?', args.display):
-        parser.error('set NEXA_USB_SERIAL and a local X11 display')
-    logging.basicConfig(level=logging.INFO, format='%(message)s')
-    LOG.info('Waiting for paired USB display')
+    if not args.serial or not re.fullmatch(r":[0-9]+(?:\.[0-9]+)?", args.display):
+        parser.error("set NEXA_USB_SERIAL and a local X11 display")
+    logging.basicConfig(level=logging.INFO, format="%(message)s")
+    if args.pocket and (
+        args.display != ":91"
+        or os.getenv("DISPLAY") != ":91"
+        or os.getenv("NEXA_DISPLAY")
+    ):
+        parser.error("touch is restricted to the private Xvfb display")
+    pointer = Pointer() if args.pocket else None
+    LOG.info("Waiting for paired USB display")
     while True:
         try:
             port = open_display(args.serial)
             if port is not None:
                 with port:
-                    stream(port, lambda: ImageGrab.grab(xdisplay=args.display), args.fps)
+                    stream(
+                        port,
+                        lambda: ImageGrab.grab(xdisplay=args.display),
+                        args.fps,
+                        pointer=pointer,
+                    )
         except (OSError, serial.SerialException) as exc:
-            LOG.warning('Link paused: %s', type(exc).__name__)
+            LOG.warning("Link paused: %s", type(exc).__name__)
         time.sleep(1)
 
 
-if __name__ == '__main__':
+if __name__ == "__main__":
     main()
