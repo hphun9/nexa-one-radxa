@@ -15,6 +15,8 @@
 
 Tap **Dừng phản chiếu**, Back or Home to stop the receiver. Leaving Pocket ends reception when the driver reports an inactive panel, or after the USB heartbeat expires. Receiver startup times out if no frames arrive. No incoming stream is recorded. Never test with private content.
 
+If the panel is busy rendering a map, a delayed USB reply no longer makes Pocket close and reopen the port. The driver pauses touch delivery and waits for a fresh, read-only `SLEEP` status before polling the view again. This query does not put the panel to sleep. A physical disconnect still requires reconnection.
+
 ## Optional media runtime
 
 Use BlueZ, python3-dbus, PipeWire with WirePlumber, pipewire-pulse, libspa-0.2-bluetooth and pulseaudio-utils (`pactl`). Phone requires python3-pil, Avahi and GStreamer tools, base/good/bad plugins and libav, including `rtspsrc`, `rtph264depay`, `h264parse`, `avdec_h264` and `fdsink`. Build upstream FDH2/UxPlay v1.73.7 for the system architecture and install the executable at `~/.local/lib/nexa-media-098/uxplay` with its runtime libraries accessible. An optional private `pactl` can live alongside it. Only use files owned by the service user. Neither binary is bundled here. Do not run a parallel receiver or mark the display service privileged.

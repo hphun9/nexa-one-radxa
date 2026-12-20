@@ -183,6 +183,34 @@ def receive(port, deadline, pointer=None, session=0):
     raise TimeoutError("no display acknowledgement")
 
 
+def panel_reply(port, deadline, pointer, session):
+    try:
+        return receive(port, deadline, pointer, session)
+    except TimeoutError:
+        # Reopening the USB tty can reset Standard mid-render. Invalidate input
+        # and wait on the same handle. SLEEP is a read-only status query: its
+        # distinct reply fences late VIEW/TOUCH lines on the ordered link.
+        if pointer is not None:
+            pointer.heartbeat(False)
+        LOG.warning("Panel reply delayed; keeping USB open")
+        pending = b""
+        while True:
+            send(port, b"\nNEXA_CMD:SLEEP\n")
+            until = time.monotonic() + 3
+            while time.monotonic() < until:
+                chunk = port.read_until(size=256)
+                pending = (pending + chunk)[:256]
+                if not chunk.endswith(b"\n"):
+                    continue
+                line, pending = pending, b""
+                if re.fullmatch(
+                    rb"NEXA_RESP:SLEEP ready=[01] slices=\d+ ms=\d+ gpio=\d+ timer=\d+ err=\d+ fault=[01]\r?\n",
+                    line,
+                ):
+                    LOG.info("Panel synchronized on existing USB handle")
+                    return None
+
+
 def stream(port, capture, fps, limit=0, pointer=None, setup=None):
     """Stop-and-wait. No screen grab until the local panel opens a session."""
     session = 0
@@ -192,7 +220,11 @@ def stream(port, capture, fps, limit=0, pointer=None, setup=None):
     while not limit or sent < limit:
         started = time.monotonic()
         send(port, b"\nNEXA_CMD:VIEW\n")
-        session, last = receive(port, started + 2, pointer, session)
+        reply = panel_reply(port, started + 2, pointer, session)
+        if reply is None:
+            session, previous = 0, None
+            continue
+        session, last = reply
         if pointer is not None:
             pointer.heartbeat(bool(session))
         if not session:
@@ -210,10 +242,11 @@ def stream(port, capture, fps, limit=0, pointer=None, setup=None):
                 send(port, line)
                 if line.startswith(b"MXD "):
                     time.sleep(0.003)
-            if receive(port, time.monotonic() + 4, pointer, session) != (
-                session,
-                frame,
-            ):
+            reply = panel_reply(port, time.monotonic() + 4, pointer, session)
+            if reply is None:
+                session, previous = 0, None
+                continue
+            if reply != (session, frame):
                 previous = None
                 time.sleep(0.15)
                 continue

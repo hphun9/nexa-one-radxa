@@ -101,6 +101,51 @@ class MirrorTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             list(m.packet(1, 1, b"short"))
 
+    def test_slow_panel_keeps_tty_and_discards_late_touch(self):
+        from unittest.mock import Mock, patch
+
+        for frame_timeout in (False, True):
+            with self.subTest(frame_timeout=frame_timeout):
+                port = Mock()
+                port.write.side_effect = len
+                pointer = Mock()
+                capture = Mock(return_value=Image.new("RGB", (480, 480), "blue"))
+                port.read_until.side_effect = [
+                    *([b"NEXA_RESP:VIEW 1 3 0\n"] if frame_timeout else []),
+                    TimeoutError("delayed reply"),
+                    b"NEXA_RESP:TOUCH 3 C 1 2 1 2\n",
+                    b"NEXA_RESP:VIEW 1 3 1\n",
+                    b"NEXA_RESP:SLEEP ready=1 slices=0 ms=0 ",
+                    b"gpio=0 timer=0 err=0 fault=0\n",
+                    b"NEXA_RESP:VIEW 1 4 0\n",
+                    b"NEXA_RESP:VIEW 1 4 1\n",
+                ]
+                with patch("time.sleep"):
+                    self.assertEqual(
+                        m.stream(port, capture, 6, limit=1, pointer=pointer), 1
+                    )
+                port.close.assert_not_called()
+                pointer.assert_not_called()
+                pointer.heartbeat.assert_any_call(False)
+                self.assertEqual(capture.call_count, 1 + int(frame_timeout))
+                commands = [
+                    c.args[0].strip()
+                    for c in port.write.call_args_list
+                    if b"NEXA_CMD:" in c.args[0]
+                ]
+                self.assertEqual(
+                    commands, [b"NEXA_CMD:VIEW", b"NEXA_CMD:SLEEP", b"NEXA_CMD:VIEW"]
+                )
+
+    def test_removed_tty_propagates(self):
+        from unittest.mock import Mock
+
+        port = Mock()
+        port.write.side_effect = len
+        port.read_until.side_effect = serial.SerialException("unplugged")
+        with self.assertRaises(serial.SerialException):
+            m.stream(port, self.fail, 6, limit=1)
+
     def test_real_pty(self):
         master, slave = pty.openpty()
         self.addCleanup(os.close, master)
