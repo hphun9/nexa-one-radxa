@@ -118,6 +118,16 @@ class Pointer:
         self.request = self.x.intern_atom("_NEXA_WIDTH")
         self.ready = self.x.intern_atom("_NEXA_READY")
         self.width = None
+        self.pulse = self.x.intern_atom("_NEXA_PULSE")
+
+    def heartbeat(self, active):
+        from Xlib import Xatom
+
+        tick = int(time.monotonic()) if active else 0
+        self.root.change_property(
+            self.pulse, Xatom.CARDINAL, 32, [tick >> 32, tick & 0xFFFFFFFF]
+        )
+        self.x.flush()
 
     def layout(self, session):
         from Xlib import Xatom
@@ -183,6 +193,8 @@ def stream(port, capture, fps, limit=0, pointer=None, setup=None):
         started = time.monotonic()
         send(port, b"\nNEXA_CMD:VIEW\n")
         session, last = receive(port, started + 2, pointer, session)
+        if pointer is not None:
+            pointer.heartbeat(bool(session))
         if not session:
             if setup is not None:
                 setup(port)

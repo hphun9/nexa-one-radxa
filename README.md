@@ -1,6 +1,6 @@
-# NEXA Pocket 0.9.7 - Radxa Zero 3W
+# NEXA Pocket 0.9.8 - Radxa Zero 3W
 
-1. Use the matching `0.9.7-touch` Standard firmware from `feat/usb-mirror-double-tap`. Power the Radxa separately on USB-C 1 and connect the panel via a data cable to USB-C 2 (HOST).
+1. Use the matching `0.9.8-portrait` Standard firmware from `feat/usb-mirror-double-tap`. Power the Radxa separately on USB-C 1 and connect the panel via a data cable to USB-C 2 (HOST).
 2. Select **Radxa USB**. Tap Terminal for a real bash session. Use **Keys** for the on-screen keyboard, **Back** to hide it, **Home** for the launcher and **Recent** to reopen the last app from Home. To return to Standard, hold **Standard 2s** in the top right until it says **Thả tay**, then lift your finger. The 120x28 control lives on the panel and works even when the connection drops. Holding BOOT for 3 seconds also works. Leaving does not terminate or log out of Linux.
 3. Tap to click or double tap for two clicks, hold 550 ms for right click. Swipe vertically to scroll. Drag horizontally or hold then move for a vertical drag. Gestures are delivered on release. App behavior depends on its controls. Keyboard: 123 / More for symbols and arrows. Browser accepts web addresses; limited space and some sites may require scrolling.
 4. Files lists up to 200 non-hidden entries per folder under the user's home (skips symlinks). Open small UTF-8 text as a copy in Notes. Saving creates a new file in Home, never replaces the original. Music uses Linux audio output, not the panel speaker. Settings adjusts Terminal text. Monitor and Clock use Linux data and its timezone.
@@ -9,6 +9,15 @@
 
 6. Tap the rotate icon beside **Standard 2s**. The same running Pocket window changes between 480x320 and 320x480 without restarting Terminal or Notes. Landscape uses a 106 px keyboard. Press **Keys** to hide or show it.
 7. **Settings > Wi-Fi Radxa** shows visible networks from NetworkManager on wlan0. **Cập nhật** reads the cache. **Quét (sudo)** requests a fresh scan. Tap a network and confirm **Kết nối** to switch. Wait for each prompt before typing: first the Linux sudo password, then the Wi-Fi password if requested. Use Enter after each, Back to interrupt. NetworkManager can save connection profiles. Changing networks can interrupt SSH but Pocket uses USB, not Wi-Fi. Intended for visible personal networks, not enterprise setup. Never enter passwords into a chat.
+
+8. **Settings > Bluetooth**: put a Classic A2DP headset in pairing mode, tap **Quét tai nghe (8s)**, select the device by name and address suffix, then confirm. This pairs the device and changes the Linux default audio output only after checking the A2DP sink. Start or restart playback in Music. No automatic pairing, no microphone support, no Bluetooth audio from standalone Standard. Use headphones supporting Just Works; a PIN or passkey prompt requires separate Bluetooth setup.
+9. **Settings > Phone**: use a trusted private LAN. This screen is view-only, without phone input or audio. On iPhone, tap **iPhone / AirPlay**, then open Screen Mirroring and select **NEXA Pocket**. Enter the temporary password displayed on the panel. For Android, start ScreenStream in **RTSP server** mode with H.264, type its full `rtsp://` private IPv4 address, port (1024-65535) and path into Pocket, then tap **Android / RTSP H.264**. No account, URL credentials, query string, USB debugging, or device control. Android RTSP is unencrypted; use only a trusted sender/network and stop sharing on the phone when done. The USB link is intended for light use rather than smooth video; protected content may be blank.
+
+Tap **Dừng phản chiếu**, Back or Home to stop the receiver. Leaving Pocket ends reception when the driver reports an inactive panel, or after the USB heartbeat expires. Receiver startup times out if no frames arrive. No incoming stream is recorded. Never test with private content.
+
+## Optional media runtime
+
+Use BlueZ, python3-dbus, PipeWire with WirePlumber, pipewire-pulse, libspa-0.2-bluetooth and pulseaudio-utils (`pactl`). Phone requires python3-pil, Avahi and GStreamer tools, base/good/bad plugins and libav, including `rtspsrc`, `rtph264depay`, `h264parse`, `avdec_h264` and `fdsink`. Build upstream FDH2/UxPlay v1.73.7 for the system architecture and install the executable at `~/.local/lib/nexa-media-098/uxplay` with its runtime libraries accessible. An optional private `pactl` can live alongside it. Only use files owned by the service user. Neither binary is bundled here. Do not run a parallel receiver or mark the display service privileged.
 
 **Alpha USB setup (optional, macOS):** keep `alpha_link.py` alongside `nexa_mirror.py`. With the private Pocket service active, return to Standard, choose Alpha > API > Nhận USB, then run `python3 alpha_mac.py YOUR_SSH_ALIAS` on the Mac (Python 3.9+, trusted host key, SSH key or existing `--socket` required). Paste a **new** restricted project key only into the masked local dialog. The driver transfers a single draft using the existing paired serial connection. Never send keys through chat or command arguments. The USB hop is plaintext. Review the OpenAI endpoint and audio model on the panel. Choose Lưu for unencrypted NVS (including future flash backups) or Dùng tạm for the current session only. Only persistent saves produce a SAVED acknowledgment. The setup tool does not test or bill an API request. If you used the clipboard, clear it and any clipboard manager history. The physical window expires in 90 seconds.
 
@@ -19,7 +28,7 @@
 Use a clean checkout of this branch in `~/nexa-view-driver`. Install `network-manager gir1.2-nm-1.0 sudo xvfb xauth x11-xserver-utils openbox python3-pil python3-serial python3-xlib python3-gi gir1.2-gtk-3.0 gir1.2-vte-2.91 gir1.2-webkit2-4.1 gir1.2-gstreamer-1.0 gstreamer1.0-plugins-base gstreamer1.0-plugins-good adwaita-icon-theme fonts-dejavu-core` with apt. The user needs dialout membership and a systemd user manager. Enable user lingering if required for headless boot. Identify the USB serial with `python3 -m serial.tools.list_ports -v` (VID:PID 303a:1001).
 
 ```sh
-cd ~/nexa-view-driver && python3 -B -m unittest test_mirror
+cd ~/nexa-view-driver && python3 -B -m unittest test_mirror test_media
 mkdir -p ~/.config/systemd/user
 install -m 600 nexa-view.service ~/.config/systemd/user/nexa-view.service
 # Create ~/.config/nexa-view.env with NEXA_USB_SERIAL set to the exact device serial.

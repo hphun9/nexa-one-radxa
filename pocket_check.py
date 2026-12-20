@@ -80,6 +80,77 @@ if __name__ == "__main__":
             spin(0.1)
         assert app.win.is_active()
         pointer = Pointer()
+        from unittest.mock import Mock
+
+        from Xlib.xobject.drawable import Window
+
+        assert isinstance(pointer.root, Window)
+        for stamp in (100, 2**32 - 1, 2**32, 2**32 + 10):
+            with patch("time.monotonic", return_value=stamp):
+                pointer.heartbeat(True)
+                pointer.x.sync()
+                assert app.panel_active()
+            with patch("time.monotonic", return_value=stamp + 8):
+                assert not app.panel_active()
+            pointer.heartbeat(False)
+            pointer.x.sync()
+            assert not app.panel_active()
+        import pocket_media
+
+        with (
+            patch.object(
+                pocket_media,
+                "inventory",
+                return_value=[("02:00:00:00:00:01", "Demo", False, False)],
+            ),
+            patch.object(
+                pocket_media, "connect_audio", return_value="fixture"
+            ) as route,
+        ):
+            app.go("Settings")
+            app.bt_button.clicked()
+            check(app, "Bluetooth")
+            app.bt_scan.clicked()
+            spin(0.5)
+            app.bt_devices.get_children()[0].clicked()
+            assert not route.called
+            app.bt_devices.get_children()[0].clicked()
+            spin(0.5)
+            route.assert_called_once_with("02:00:00:00:00:01")
+            assert "A2DP" in app.bt_status.get_text()
+        with patch.object(pocket_media, "Receiver") as factory:
+            fake = Mock(code="", frame=bytes([255, 0, 0]) * 480**2)
+            fake.expired.return_value = False
+            factory.return_value = fake
+            app.go("Settings")
+            app.phone_button.clicked()
+            check(app, "Phone")
+            assert not factory.called
+            app.phone_keys()
+            spin(0.45)
+            assert app.keys.get_visible() and tuple(app.win.get_size()) == (480, 320)
+            app.phone_url.set_text("rtsp://192.168.3.9:8554/live")
+            pointer.heartbeat(True)
+            spin()
+            app.android_button.clicked()
+            spin(0.55)
+            assert app.picture.get_pixbuf() is not None
+            assert tuple(app.win.get_size()) == (480, 320)
+            pointer.heartbeat(False)
+            spin(0.5)
+            fake.stop.assert_called_once()
+            assert app.picture.get_pixbuf() is None
+            pointer.heartbeat(True)
+            spin()
+            app.apple_button.clicked()
+            spin(0.3)
+            app.go("Home")
+            assert fake.stop.call_count == 2 and app.picture.get_pixbuf() is None
+        print(
+            "PASS Pocket Bluetooth selection, view-only display and leave/USB teardown"
+        )
+        app.go("Home")
+        spin(0.5)
 
         class Wire:
             def __init__(self, epoch):
@@ -122,6 +193,8 @@ if __name__ == "__main__":
             "Clock",
             "Files",
             "Settings",
+            "Phone",
+            "Bluetooth",
             "Notes",
         ]:
             app.go(page)
@@ -209,7 +282,10 @@ if __name__ == "__main__":
         pointer.x.flush()
         spin(0.55)
         app.web.load_html("<title>Pocket local page</title><p>Linux</p>", None)
-        spin(2)
+        for _ in range(100):
+            if app.web.get_title() == "Pocket local page":
+                break
+            spin(0.1)
         assert app.web.get_title() == "Pocket local page", app.web.get_title()
         app.go("Home")
         check(app, "Home")

@@ -2,14 +2,18 @@
 
 import os
 import shutil
+import threading
+import time
 from datetime import datetime
 from pathlib import Path
 from urllib.parse import urlsplit
 
 import gi
+from PIL import Image
 from Xlib import XK, X, Xatom, display
 from Xlib.ext import xtest
 
+import pocket_media
 import pocket_wifi
 
 gi.require_version("Gdk", "3.0")
@@ -17,7 +21,7 @@ gi.require_version("Gtk", "3.0")
 gi.require_version("Vte", "2.91")
 gi.require_version("WebKit2", "4.1")
 gi.require_version("Gst", "1.0")
-from gi.repository import Gdk, GLib, Gst, Gtk, Pango, Vte, WebKit2
+from gi.repository import Gdk, GdkPixbuf, GLib, Gst, Gtk, Pango, Vte, WebKit2
 
 CSS = b"""
 * {font-family: 'DejaVu Sans';font-size:14px;color:#eef5f7;}
@@ -126,6 +130,8 @@ class Pocket:
         self.page = "Home"
         self.shift = self.symbols = self.ctrl = False
         self.player = None
+        self.receiver = None
+        self.pulse = self.x.intern_atom("_NEXA_PULSE")
         self.web = None
         self.term = None
         self.auth = None
@@ -168,6 +174,9 @@ class Pocket:
         size = (w, 800 - w)
         if self.tall != (w == 320):
             self.tall = w == 320
+            if self.receiver:
+                self.picture.clear()
+                self.last_picture = 0
             self.announced = 0
             home = self.stack.get_child_by_name("Home")
             if home:
@@ -229,6 +238,7 @@ class Pocket:
             return
         if self.page != "Home":
             self.recent_page = self.page
+        self.stop_view()
         self.page = page
         self.keys.hide()
         self.shift = self.symbols = self.ctrl = False
@@ -277,6 +287,8 @@ class Pocket:
         elif self.page == "Wifi":
             if self.auth is not None:
                 self.keyboard()
+        elif self.page == "Phone":
+            self.phone_keys()
         elif self.page in ("Terminal", "Browser", "Notes"):
             self.keyboard()
         else:
@@ -643,10 +655,17 @@ class Pocket:
         return self.face
 
     def settings(self):
-        panel = box(True, 8)
-        panel.set_border_width(12)
+        panel = box(True, 5)
+        panel.set_border_width(6)
+        links = add(panel, box(False, 4))
         self.wifi_button = add(
-            panel, button("Wi-Fi Radxa", lambda: self.go("Wifi"), "action", 44)
+            links, button("Wi-Fi Radxa", lambda: self.go("Wifi"), "action", 44), True
+        )
+        self.bt_button = add(
+            links, button("Bluetooth", lambda: self.go("Bluetooth"), "action", 44), True
+        )
+        self.phone_button = add(
+            links, button("Phone", lambda: self.go("Phone"), "action", 44), True
         )
         add(panel, label("Cỡ chữ Terminal", "brand"))
         bar = add(panel, box(False, 4))
@@ -662,6 +681,200 @@ class Pocket:
             True,
         )
         return panel
+
+    def bluetooth(self):
+        panel = box(True, 5)
+        bar = add(panel, box(False, 4))
+        self.bt_scan = add(
+            bar,
+            button("Quét tai nghe (8s)", lambda: self.audio_task(True), "action"),
+            True,
+        )
+        add(bar, button("Đã lưu / gần đây", lambda: self.audio_task(False)), True)
+        self.bt_status = add(panel, label("Bật ghép đôi tai nghe, rồi quét.", "muted"))
+        self.bt_status.set_ellipsize(Pango.EllipsizeMode.END)
+        self.bt_devices = box(True, 4)
+        add(panel, scrolling(self.bt_devices), True)
+        self.bt_busy = False
+        return panel
+
+    def clear_devices(self):
+        for child in self.bt_devices.get_children():
+            child.destroy()
+
+    def confirm_audio(self, addr, name, paired):
+        self.clear_devices()
+        self.bt_status.set_text(name + " • " + addr[-5:])
+        caption = "Kết nối" if paired else "Ghép đôi"
+        add(
+            self.bt_devices,
+            button(
+                caption + " và dùng cho âm thanh",
+                lambda: self.audio_task(False, addr),
+                "action",
+                48,
+            ),
+        )
+        add(self.bt_devices, button("Hủy", lambda: self.audio_task(False)))
+        self.bt_devices.show_all()
+
+    def audio_task(self, scan, addr=None):
+        if self.bt_busy:
+            return
+        self.bt_busy = True
+        self.clear_devices()
+        self.bt_status.set_text(
+            "Đang kết nối..." if addr else "Tìm thiết bị âm thanh..."
+        )
+
+        def finish(devices, error):
+            self.bt_busy = False
+            if error:
+                self.bt_status.set_text("Chưa kết nối. Kiểm tra Bluetooth, thử lại.")
+            elif addr:
+                self.bt_status.set_text("A2DP sẵn sàng. Phát lại nhạc trong Music.")
+            else:
+                self.bt_status.set_text(
+                    "Chọn tai nghe" if devices else "Chưa thấy tai nghe. Thử quét lại."
+                )
+                for mac, name, paired, connected in devices:
+                    suffix = " • Đã nối" if connected else " • Đã lưu" if paired else ""
+                    text = label(name + "  " + mac[-5:] + suffix)
+                    text.set_ellipsize(Pango.EllipsizeMode.END)
+                    add(
+                        self.bt_devices,
+                        button(
+                            text,
+                            lambda a=mac, n=name, p=paired: self.confirm_audio(a, n, p),
+                            height=46,
+                        ),
+                    )
+                self.bt_devices.show_all()
+            return False
+
+        def worker():
+            try:
+                if addr:
+                    pocket_media.connect_audio(addr)
+                    devices = []
+                else:
+                    devices = pocket_media.inventory(scan)
+            except Exception:  # noqa: BLE001 - suppress backend errors containing device identifiers
+                GLib.idle_add(finish, [], True)
+            else:
+                GLib.idle_add(finish, devices, False)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def phone(self):
+        panel = box(True, 3)
+        self.chooser = add(panel, box(True, 1), True)
+        add(self.chooser, label("Chỉ xem • Cùng Wi-Fi riêng", "brand"))
+        self.apple_button = add(
+            self.chooser,
+            button("iPhone  /  AirPlay", lambda: self.start_view(None), "action"),
+        )
+        self.phone_url = add(self.chooser, Gtk.Entry())
+        self.phone_url.set_max_length(128)
+        self.phone_url.set_text("rtsp://")
+        self.phone_url.connect("button-release-event", self.phone_keys)
+        self.android_button = add(
+            self.chooser,
+            button(
+                "Android  /  RTSP H.264",
+                lambda: self.start_view(self.phone_url.get_text()),
+                "action",
+            ),
+        )
+        self.phone_hint = add(
+            self.chooser, label("ScreenStream: nhập URL rồi kết nối.", "muted")
+        )
+        self.phone_hint.set_ellipsize(Pango.EllipsizeMode.END)
+        self.viewer = add(panel, box(True, 2), True)
+        self.picture = add(self.viewer, Gtk.Image(), True)
+        self.picture.set_valign(Gtk.Align.CENTER)
+        self.waiting = add(self.viewer, label("", "aqua"))
+        add(self.viewer, button("Dừng phản chiếu", self.stop_view))
+        self.viewer.show_all()
+        self.viewer.set_no_show_all(True)
+        self.viewer.hide()
+        return panel
+
+    def phone_keys(self, *_):
+        if self.receiver is None:
+            self.phone_url.grab_focus()
+            self.symbols = True
+            self.keyboard()
+        return False
+
+    def panel_active(self):
+        prop = self.root_window.get_full_property(self.pulse, Xatom.CARDINAL)
+        if not prop or prop.format != 32 or len(prop.value) != 2:
+            return False
+        tick = (int(prop.value[0]) << 32) | int(prop.value[1])
+        return tick > 0 and 0 <= time.monotonic() - tick < 8
+
+    def start_view(self, url):
+        self.keys.hide()
+        if self.receiver or not self.panel_active():
+            return
+        try:
+            self.receiver = pocket_media.Receiver(url)
+        except (ValueError, OSError):
+            self.phone_hint.set_text("Kiểm tra địa chỉ RTSP hoặc bộ nhận.")
+            return
+        self.chooser.hide()
+        self.viewer.show()
+        self.waiting.set_text(
+            "NEXA Pocket • Mã: " + self.receiver.code
+            if url is None
+            else "Đang chờ hình từ Android..."
+        )
+        self.waiting.show()
+        self.last_picture = 0
+        GLib.timeout_add(150, self.update_view, self.receiver)
+
+    def update_view(self, rx):
+        if self.receiver is not rx:
+            return False
+        if rx.expired() or not self.panel_active():
+            self.stop_view()
+            self.phone_hint.set_text("Đã dừng. Kiểm tra Wi-Fi và nguồn phát.")
+            return False
+        raw = rx.frame
+        if raw is not None and self.last_picture != rx.last:
+            self.last_picture = rx.last
+            self.waiting.hide()
+            side = pocket_media.SIDE
+            image = Image.frombytes("RGB", (side, side), raw)
+            # Remove only symmetric black bars from the fixed square transport.
+            rect = image.getbbox()
+            if rect:
+                x, y, u, v = rect
+                x, y = min(x, side - u), min(y, side - v)
+                if x == 0 or y == 0:
+                    image = image.crop((x, y, side - x, side - y))
+            image.thumbnail((312, 352) if self.tall else (472, 194))
+            pix = GdkPixbuf.Pixbuf.new_from_bytes(
+                GLib.Bytes.new(image.tobytes()),
+                GdkPixbuf.Colorspace.RGB,
+                False,
+                8,
+                image.width,
+                image.height,
+                3 * image.width,
+            )
+            self.picture.set_from_pixbuf(pix)
+        return True
+
+    def stop_view(self):
+        if self.receiver is not None:
+            rx, self.receiver = self.receiver, None
+            self.picture.clear()
+            self.waiting.set_text("")
+            self.viewer.hide()
+            self.chooser.show()
+            rx.stop()
 
     def wifi(self):
         self.wifi_panel = box(True, 3)
