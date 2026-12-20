@@ -139,6 +139,48 @@ class MirrorTest(unittest.TestCase):
         thread.join(1)
         self.assertEqual(frames, [0, b"\x1f\x00" * (480 * 320)])
 
+    def test_wifi(self):
+        from pocket_wifi import command, display_name
+
+        ident = "02:00:00:00:00:01"
+        for bad in ("", "$(id)", "--help", ident + "\n", "1" * 17):
+            with self.assertRaises(ValueError):
+                command(bad)
+        cmd = command(ident)
+        self.assertEqual(cmd[-5:], ["wifi", "connect", ident, "ifname", "wlan0"])
+        self.assertIn("--ask", cmd)
+        self.assertEqual(
+            cmd[cmd.index("/usr/bin/sudo") - 5 : cmd.index("/usr/bin/sudo")],
+            [
+                "/usr/bin/env",
+                "-i",
+                "PATH=/usr/bin:/bin",
+                "TERM=xterm-256color",
+                "LANG=C.UTF-8",
+            ],
+        )
+        self.assertIn("-k", cmd)
+        self.assertNotIn("--show-secrets", cmd)
+        self.assertNotIn("password", cmd)
+        self.assertEqual(command(None)[-3:], ["rescan", "ifname", "wlan0"])
+        self.assertEqual(display_name(b"Cafe\nA\x00"), "Cafe?A?")
+
+    def test_portrait(self):
+        epoch = (1 << 30) | 3
+        for kind in "CRDS":
+            msg = f"NEXA_RESP:TOUCH {epoch} {kind} 0 0 319 479".encode()
+            self.assertEqual(m.parse_touch(msg, epoch), (kind, 0, 0, 319, 479))
+            for bad in (b"320 479", b"319 480"):
+                self.assertIsNone(m.parse_touch(msg.replace(b"319 479", bad), epoch))
+        self.assertEqual(m.viewport(epoch), (320, 480))
+        self.assertEqual(m.viewport(7), (480, 320))
+        square = Image.new("RGB", (480, 480), "red")
+        square.putpixel((319, 479), (0, 255, 0))
+        self.assertEqual(
+            m.panel_image(square, epoch, True).getpixel((319, 479)), (0, 255, 0)
+        )
+        self.assertEqual(m.panel_image(square, epoch, False).size, (320, 480))
+
     def test_input(self):
         for kind in "CRDS":
             self.assertEqual(

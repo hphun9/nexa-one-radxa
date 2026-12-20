@@ -7,8 +7,10 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 import gi
-from Xlib import XK, X, display
+from Xlib import XK, X, Xatom, display
 from Xlib.ext import xtest
+
+import pocket_wifi
 
 gi.require_version("Gdk", "3.0")
 gi.require_version("Gtk", "3.0")
@@ -27,6 +29,8 @@ button.tile:active {background:#24505d;}
 button.nav {background:#10222e;border-radius:0;}
 button.nav:active {background:#274859;}
 button.key {background:#243a49;border-radius:5px;padding:0;}
+button.key label, button.keyactive label {font-size:12px;}
+button.keyactive {background:#165354;padding:0;}
 button.key:active {background:#397f80;}
 button.action {background:#165354;}
 button.action label, .brand {color:#87efdb;font-weight:bold;}
@@ -110,7 +114,11 @@ class Pocket:
         self.win = Gtk.Window(title="NEXA Pocket")
         self.win.set_decorated(False)
         self.win.set_default_size(480, 320)
-        self.win.set_resizable(False)
+        self.tall = False
+        self.root_window = self.x.screen().root
+        self.request = self.x.intern_atom("_NEXA_WIDTH")
+        self.ready = self.x.intern_atom("_NEXA_READY")
+        self.announced = 0
         self.win.connect("destroy", lambda *_: Gtk.main_quit())
         css = Gtk.CssProvider()
         css.load_from_data(CSS)
@@ -120,6 +128,7 @@ class Pocket:
         self.player = None
         self.web = None
         self.term = None
+        self.auth = None
         self.cpu = None
         self.path = self.root
         shell = box(True)
@@ -131,7 +140,7 @@ class Pocket:
         self.state.set_ellipsize(Pango.EllipsizeMode.END)
         self.time = add(self.header, label("", "mono"))
         # Leave the upper right clear for the panel-local Standard 2s button.
-        self.time.set_margin_end(116)
+        self.time.set_margin_end(164)
         self.stack = add(shell, Gtk.Stack(), True)
         self.stack.set_homogeneous(False)
         self.keys = add(shell, box(True, 2))
@@ -151,6 +160,42 @@ class Pocket:
         self.win.move(0, 0)
         self.tick()
         GLib.timeout_add_seconds(1, self.tick)
+        GLib.timeout_add(75, self.layout)
+
+    def layout(self):
+        prop = self.root_window.get_full_property(self.request, Xatom.CARDINAL)
+        w = 320 if prop and list(prop.value) == [320] else 480
+        size = (w, 800 - w)
+        if self.tall != (w == 320):
+            self.tall = w == 320
+            self.announced = 0
+            home = self.stack.get_child_by_name("Home")
+            if home:
+                home.destroy()
+                home = self.home()
+                self.stack.add_named(home, "Home")
+                home.show_all()
+                self.stack.set_visible_child_name(self.page)
+            self.state.set_visible(not self.tall)
+            if self.page == "Home":
+                self.title.set_text("NEXA" if self.tall else "NEXA   /   Pocket")
+            if self.keys.get_visible():
+                self.keyboard()
+            self.win.resize(*size)
+            self.win.move(0, 0)
+        if tuple(self.win.get_size()) != size:
+            self.win.resize(*size)
+        if tuple(self.win.get_position()) != (0, 0):
+            self.win.move(0, 0)
+        if (
+            self.announced != w
+            and tuple(self.win.get_size()) == size
+            and tuple(self.win.get_position()) == (0, 0)
+        ):
+            self.root_window.change_property(self.ready, Xatom.CARDINAL, 32, [w])
+            self.x.flush()
+            self.announced = w
+        return True
 
     def home(self):
         grid = Gtk.Grid(
@@ -160,6 +205,7 @@ class Pocket:
             row_homogeneous=True,
         )
         grid.set_border_width(10)
+        cols = 2 if self.tall else 4
         for i, (title, icon, tint) in enumerate(APPS):
             group = box(True, 7)
             group.set_valign(Gtk.Align.CENTER)
@@ -170,11 +216,17 @@ class Pocket:
             add(group, style(image, tint))
             add(group, label(title))
             grid.attach(
-                button(group, lambda t=title: self.go(t), "tile"), i % 4, i // 4, 1, 1
+                button(group, lambda t=title: self.go(t), "tile"),
+                i % cols,
+                i // cols,
+                1,
+                1,
             )
         return grid
 
     def go(self, page):
+        if self.auth is not None:
+            return
         if self.page != "Home":
             self.recent_page = self.page
         self.page = page
@@ -186,8 +238,12 @@ class Pocket:
             self.stack.add_named(view, page)
             view.show_all()
         self.stack.set_visible_child(view)
-        self.title.set_text("NEXA   /   Pocket" if page == "Home" else page)
+        self.title.set_text(
+            ("NEXA" if self.tall else "NEXA   /   Pocket") if page == "Home" else page
+        )
         self.state.set_text("Radxa Zero 3W" if page == "Home" else "Pocket")
+        if page == "Wifi":
+            self.refresh_wifi()
         if page == "Files":
             self.list_files(self.path)
         if page in ("Terminal", "Notes"):
@@ -200,6 +256,9 @@ class Pocket:
         self.tick()
 
     def back(self):
+        if self.auth is not None:
+            self.auth.feed_child(b"\x03")
+            return
         if self.keys.get_visible():
             self.keys.hide()
         elif self.page == "Files" and self.path != self.root:
@@ -215,6 +274,9 @@ class Pocket:
     def toggle(self):
         if self.keys.get_visible():
             self.keys.hide()
+        elif self.page == "Wifi":
+            if self.auth is not None:
+                self.keyboard()
         elif self.page in ("Terminal", "Browser", "Notes"):
             self.keyboard()
         else:
@@ -241,7 +303,7 @@ class Pocket:
         )
         for keys in rows:
             line = add(self.keys, box(False, 2))
-            line.set_homogeneous(True)
+            line.set_homogeneous(not self.symbols)
             for c in keys:
                 if self.shift and not self.symbols and len(c) == 1:
                     c = c.upper()
@@ -255,7 +317,10 @@ class Pocket:
                 add(
                     line,
                     button(
-                        c, lambda k=c: self.key(k), "action" if active else "key", 32
+                        c,
+                        lambda k=c: self.key(k),
+                        "keyactive" if active else "key",
+                        32 if self.tall else 25,
                     ),
                     True,
                 )
@@ -285,10 +350,13 @@ class Pocket:
             "Up": "\x1b[A",
             "Down": "\x1b[B",
         }.get(k, k)
-        if self.page == "Terminal":
+        if self.page == "Wifi" and self.auth is None:
+            return
+        if self.page in ("Terminal", "Wifi"):
             if self.ctrl and len(ch) == 1 and ch.isalpha():
                 ch = chr(ord(ch.upper()) - 64)
-            self.term.feed_child(ch.encode())
+            target = self.auth if self.page == "Wifi" else self.term
+            target.feed_child(ch.encode())
         else:
             special = {
                 "Del": "BackSpace",
@@ -324,7 +392,7 @@ class Pocket:
         t.set_color_background(color("#0a151e"))
         t.set_color_foreground(color("#bcf3e6"))
         t.set_scrollback_lines(1000)
-        t.set_size(40, 4)
+        t.set_size(26, 4)
         t.connect("button-release-event", self.request_keys)
         t.connect("child-exited", self.end_term)
         t.spawn_async(
@@ -440,6 +508,7 @@ class Pocket:
         page = box(True, 2)
         bar = add(page, box(False, 4))
         self.saved = add(bar, label("Ghi chú mới", "muted"), True)
+        self.saved.set_ellipsize(Pango.EllipsizeMode.END)
         add(bar, button(" Lưu bản mới ", self.save, "action", 32))
         self.note = Gtk.TextView()
         self.note.set_wrap_mode(Gtk.WrapMode.WORD_CHAR)
@@ -540,7 +609,6 @@ class Pocket:
         self.track = add(panel, label("Chọn tệp nhạc từ Files", "aqua"), True)
         self.track.set_ellipsize(Pango.EllipsizeMode.MIDDLE)
         bar = add(panel, box(False, 5))
-        bar.set_homogeneous(True)
         for title, act in [
             ("Files", lambda: self.go("Files")),
             ("Phát", lambda: self.play_state(Gst.State.PLAYING)),
@@ -577,6 +645,9 @@ class Pocket:
     def settings(self):
         panel = box(True, 8)
         panel.set_border_width(12)
+        self.wifi_button = add(
+            panel, button("Wi-Fi Radxa", lambda: self.go("Wifi"), "action", 44)
+        )
         add(panel, label("Cỡ chữ Terminal", "brand"))
         bar = add(panel, box(False, 4))
         bar.set_homogeneous(True)
@@ -592,12 +663,131 @@ class Pocket:
         )
         return panel
 
+    def wifi(self):
+        self.wifi_panel = box(True, 3)
+        self.aps = box(True, 3)
+        self.wifi_list = box(True, 4)
+        bar = add(self.wifi_list, box(False, 4))
+        add(bar, button("Cập nhật", self.refresh_wifi), True)
+        add(bar, button("Quét (sudo)", lambda: self.ask_wifi(None, "Quét Wi-Fi")), True)
+        self.wifi_hint = add(self.wifi_list, label("", "muted"))
+        add(self.wifi_list, scrolling(self.aps), True)
+        add(self.wifi_panel, self.wifi_list, True)
+        return self.wifi_panel
+
+    def refresh_wifi(self, message="Chọn mạng để kết nối"):
+        if self.auth is not None:
+            return
+        for row in self.aps.get_children():
+            row.destroy()
+        self.wifi_hint.set_text(message)
+        try:
+            rows = pocket_wifi.networks()
+        except (ImportError, ValueError, GLib.Error, OSError):
+            rows = []
+        if not rows:
+            add(self.aps, label("Chưa có mạng. Thử Quét (sudo)."))
+        for active, strength, name, bssid, locked in rows:
+            state = "Đã nối" if active else ("Khóa" if locked else "Mở")
+            text = label(f"{state}   {strength}%   {name}", "aqua" if active else "")
+            text.set_ellipsize(Pango.EllipsizeMode.END)
+            text.set_xalign(0)
+            row = add(
+                self.aps,
+                button(text, lambda b=bssid, n=name: self.ask_wifi(b, n), height=42),
+            )
+            row.set_sensitive(not active)
+        self.aps.show_all()
+
+    def ask_wifi(self, bssid, name):
+        if self.auth is not None:
+            return
+        for row in self.aps.get_children():
+            row.destroy()
+        self.wifi_hint.set_text("Cần mật khẩu Linux. Back để hủy khi gõ.")
+        title = add(self.aps, label(name, "brand"))
+        title.set_ellipsize(Pango.EllipsizeMode.END)
+        if bssid:
+            add(self.aps, label("Đổi mạng có thể ngắt SSH. USB vẫn chạy.", "muted"))
+        self.confirm = add(
+            self.aps,
+            button(
+                "Kết nối" if bssid else "Quét ngay",
+                lambda: self.run_wifi(bssid),
+                "action",
+            ),
+        )
+        add(self.aps, button("Hủy", self.refresh_wifi))
+        self.aps.show_all()
+
+    def run_wifi(self, bssid):
+        if self.auth is not None or self.page != "Wifi":
+            return
+        cmd = pocket_wifi.command(bssid)
+        self.wifi_list.hide()
+        t = self.auth = add(self.wifi_panel, Vte.Terminal(), True)
+        t.set_font(Pango.FontDescription("DejaVu Sans Mono 9"))
+        t.set_scrollback_lines(0)
+        t.set_size(24, 4)
+        t.connect(
+            "child-exited", lambda term, status: self.end_wifi(term, status, bssid)
+        )
+        t.show()
+        t.grab_focus()
+        self.shift = self.ctrl = self.symbols = False
+        self.keyboard()
+
+        def spawned(term, pid, error, *_):
+            if error:
+                self.end_wifi(term, 1, bssid)
+
+        t.spawn_async(
+            Vte.PtyFlags.DEFAULT,
+            str(self.root),
+            cmd,
+            None,
+            GLib.SpawnFlags.DEFAULT,
+            None,
+            None,
+            -1,
+            None,
+            spawned,
+            None,
+        )
+
+    def end_wifi(self, term, status, bssid):
+        if term is not self.auth:
+            return
+        self.auth = None
+        self.keys.hide()
+        term.destroy()
+        self.wifi_list.show()
+        if status:
+            self.refresh_wifi("Đã hủy hoặc không thành công")
+        elif bssid:
+            self.refresh_wifi("Đã kết nối")
+        else:
+            self.refresh_wifi("Đã yêu cầu quét...")
+
+            def finish():
+                if (
+                    self.page == "Wifi"
+                    and self.auth is None
+                    and self.wifi_hint.get_text() == "Đã yêu cầu quét..."
+                ):
+                    self.refresh_wifi()
+                return False
+
+            GLib.timeout_add(3500, finish)
+
     def font(self, n):
         self.go("Terminal")
         self.term.set_font(Pango.FontDescription("DejaVu Sans Mono " + str(n)))
 
     def monitor(self):
         self.meter = label("", "mono")
+        self.meter.set_line_wrap(True)
+        self.meter.set_max_width_chars(32)
         return self.meter
 
     def tick(self):

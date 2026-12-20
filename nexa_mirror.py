@@ -18,6 +18,19 @@ CHUNK = 1920
 LOG = logging.getLogger("nexa-view")
 
 
+def viewport(session):
+    return (320, 480) if session & (1 << 30) else SIZE
+
+
+def panel_image(image, session, pocket):
+    size = viewport(session)
+    if pocket:
+        if image.size != (480, 480):
+            raise OSError("Wrong private geometry")
+        return image.crop((0, 0, *size)).convert("RGB")
+    return ImageOps.pad(image.convert("RGB"), size, method=Image.Resampling.BILINEAR)
+
+
 def fit(image):
     return ImageOps.pad(image.convert("RGB"), SIZE, method=Image.Resampling.BILINEAR)
 
@@ -82,7 +95,8 @@ def parse_touch(line, session):
     if not session or not fields or int(fields[1]) != session:
         return None
     x, y, u, v = map(int, fields.groups()[2:])
-    if max(x, u) < 480 and max(y, v) < 320:
+    width, height = viewport(session)
+    if max(x, u) < width and max(y, v) < height:
         return fields[2].decode("ascii"), x, y, u, v
     return None
 
@@ -97,9 +111,30 @@ class Pointer:
         if (
             root.width_in_pixels,
             root.height_in_pixels,
-        ) != SIZE or not self.x.has_extension("XTEST"):
+        ) != (480, 480) or not self.x.has_extension("XTEST"):
             raise RuntimeError("Wrong private display")
         self.fake = xtest.fake_input
+        self.root = root.root
+        self.request = self.x.intern_atom("_NEXA_WIDTH")
+        self.ready = self.x.intern_atom("_NEXA_READY")
+        self.width = None
+
+    def layout(self, session):
+        from Xlib import Xatom
+
+        width = viewport(session)[0]
+        if self.width == width:
+            return
+        self.root.change_property(self.request, Xatom.CARDINAL, 32, [width])
+        self.x.flush()
+        deadline = time.monotonic() + 2
+        while time.monotonic() < deadline:
+            p = self.root.get_full_property(self.ready, Xatom.CARDINAL)
+            if p and list(p.value) == [width]:
+                self.width = width
+                return
+            time.sleep(0.03)
+        raise OSError("Pocket resize timeout")
 
     def __call__(self, kind, x, y, u, v):
         from Xlib import X
@@ -154,7 +189,9 @@ def stream(port, capture, fps, limit=0, pointer=None, setup=None):
             previous = None
             time.sleep(0.55)
             continue
-        pixels = rgb565(fit(capture()))
+        if pointer is not None:
+            pointer.layout(session)
+        pixels = rgb565(panel_image(capture(), session, pointer is not None))
         if previous != (session, last, pixels) or started - refreshed >= 1.7:
             frame = last % 0xFFFFFFFF + 1
             for line in packet(session, frame, pixels):

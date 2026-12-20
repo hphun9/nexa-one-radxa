@@ -10,7 +10,7 @@ fi
 if [ "${1:-}" != inner ]; then
     export XAUTHORITY="$XDG_RUNTIME_DIR/nexa-view/Xauthority"
     : > "$XAUTHORITY"
-    exec /usr/bin/xvfb-run -n 91 -f "$XAUTHORITY" -s "-screen 0 480x320x24 -nolisten tcp -noreset" /bin/sh "$0" inner
+    exec /usr/bin/xvfb-run -n 91 -f "$XAUTHORITY" -s "-screen 0 480x480x24 -nolisten tcp -noreset" /bin/sh "$0" inner
 fi
 xset s off
 xsetroot -solid '#081622'

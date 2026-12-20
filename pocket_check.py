@@ -32,8 +32,52 @@ if __name__ == "__main__":
     with TemporaryDirectory() as root:
         app = Pocket(Path(root))
         check(app, "Home")
+        from unittest.mock import patch
+
+        import pocket_wifi
+
+        with patch.object(
+            pocket_wifi,
+            "networks",
+            return_value=[
+                (True, 86, "Current", "02:00:00:00:00:01", True),
+                (False, 64, "Cafe", "02:00:00:00:00:02", True),
+            ],
+        ):
+            app.go("Settings")
+            spin()
+            app.wifi_button.clicked()
+            spin(0.4)
+            assert app.page == "Wifi" and len(app.aps.get_children()) == 2
+            assert not app.aps.get_children()[0].get_sensitive()
+            with patch.object(
+                pocket_wifi, "command", return_value=["/usr/bin/sleep", "2"]
+            ) as cmd:
+                app.aps.get_children()[1].clicked()
+                spin()
+                cmd.assert_not_called()
+                app.confirm.clicked()
+                spin(0.25)
+                auth = app.auth
+                assert auth is not None and app.keys.get_visible()
+                app.go("Home")
+                app.toggle()
+                spin(0.2)
+                assert app.page == "Wifi" and not app.keys.get_visible()
+                app.toggle()
+                spin(0.2)
+                assert app.keys.get_visible() and app.auth is auth and app.term is None
+                spin(2)
+                cmd.assert_called_once_with("02:00:00:00:00:02")
+                assert app.auth is None and not app.keys.get_visible()
+            app.go("Home")
+            spin(0.4)
         for _, icon, _ in APPS:
             assert Gtk.IconTheme.get_default().has_icon(icon + "-symbolic"), icon
+        for _ in range(30):
+            if app.win.is_active():
+                break
+            spin(0.1)
         assert app.win.is_active()
         pointer = Pointer()
 
@@ -52,22 +96,58 @@ if __name__ == "__main__":
         assert app.page == "Home"
         receive(Wire(15), time.monotonic() + 1, pointer, 15)
         check(app, "Terminal")
-        pointer("C", 24, 159, 24, 159)
+        assert app.keys.get_allocated_height() <= 108, app.keys.get_allocated_height()
+        pointer("C", 24, 180, 24, 180)
         spin()
-        pointer("C", 458, 227, 458, 227)
+        pointer("C", 458, 236, 458, 236)
         spin()
         pointer("C", 180, 298, 180, 298)
         check(app, "Home")
         pointer("C", 60, 210, 60, 210)
         check(app, "Notes")
-        pointer("C", 24, 159, 24, 159)
+        pointer("C", 24, 180, 24, 180)
         spin()
         assert app.note.get_buffer().get_char_count() == 1
+        term = app.term
+        pointer.root.change_property(pointer.request, 6, 32, [320])
+        pointer.x.flush()
+        spin(0.6)
+        assert tuple(app.win.get_size()) == (320, 480), tuple(app.win.get_size())
+        assert app.note.get_buffer().get_char_count() == 1 and app.term is term
+        for page in [
+            "Terminal",
+            "Home",
+            "Music",
+            "Monitor",
+            "Clock",
+            "Files",
+            "Settings",
+            "Notes",
+        ]:
+            app.go(page)
+            spin(0.3)
+            assert tuple(app.win.get_size()) == (320, 480), (
+                page,
+                tuple(app.win.get_size()),
+            )
+            if page == "Notes":
+                for mode in ["Shift", "123", "More", "ABC"]:
+                    app.key(mode)
+                    spin(0.12)
+                    assert app.win.get_size()[0] == 320, (
+                        mode,
+                        tuple(app.win.get_size()),
+                    )
+        pointer.root.change_property(pointer.request, 6, 32, [480])
+        pointer.x.flush()
+        spin(0.5)
+        assert app.term is term and app.note.get_buffer().get_char_count() == 1
         app.note.get_buffer().set_text("")
         app.go("Home")
         app.go("Terminal")
         check(app, "Terminal")
         assert app.keys.get_visible()
+        assert app.keys.get_allocated_height() == 106
         for key in "printf POCKET%s PASS > marker":
             app.key(key)
         app.key("Enter")
@@ -90,7 +170,7 @@ if __name__ == "__main__":
             app.time.translate_coordinates(app.win, app.time.get_allocated_width(), 0)[
                 0
             ]
-            <= 360
+            <= 308
         )
         app.go("Notes")
         check(app, "Notes")
@@ -121,6 +201,13 @@ if __name__ == "__main__":
         app.go("Browser")
         check(app, "Browser")
         assert app.web.get_uri() in ("about:blank", None)
+        pointer.root.change_property(pointer.request, 6, 32, [320])
+        pointer.x.flush()
+        spin(0.55)
+        assert tuple(app.win.get_size()) == (320, 480), tuple(app.win.get_size())
+        pointer.root.change_property(pointer.request, 6, 32, [480])
+        pointer.x.flush()
+        spin(0.55)
         app.web.load_html("<title>Pocket local page</title><p>Linux</p>", None)
         spin(2)
         assert app.web.get_title() == "Pocket local page", app.web.get_title()
